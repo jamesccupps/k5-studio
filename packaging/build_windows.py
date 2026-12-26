@@ -80,7 +80,7 @@ def package(sign):
         args += ["/DSign", f"/Sauthenticode=pwsh -NoProfile -NonInteractive -File $q{AUTHENTICODE}$q $f"]
     subprocess.run(args + [str(ROOT / "packaging" / "K5Studio.iss")], check=True, cwd=ROOT)
     (DIST / "SHA256SUMS.txt").write_text("".join(
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (SETUP, ZIP)), encoding="ascii")
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (SETUP, ZIP)), encoding="ascii", newline="\n")
 
 
 def main(argv):

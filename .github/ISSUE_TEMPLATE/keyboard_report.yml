@@ -1,0 +1,27 @@
+name: Another keyboard, layout or firmware
+description: You have a K5 that K5 Studio connects to but won't save to
+labels: [keyboard]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        K5 Studio only saves to setups that have been checked. This helps work out what others need. Please cover the serial number in any photo.
+  - type: input
+    id: part
+    attributes:
+      label: Part number
+      description: P/N on the label underneath (not the serial number, S/N)
+      placeholder: "CX-K5V2-RGB-CPT-BLACK-R-US"
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: What the bottom of the window says
+      placeholder: "This keyboard has a European (ISO) layout…"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else

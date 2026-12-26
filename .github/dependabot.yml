@@ -1,0 +1,10 @@
+# Actions are pinned by commit SHA, which goes stale silently. Dependabot
+# understands the `# v5` comment and updates both. The app has no dependencies.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "CI"

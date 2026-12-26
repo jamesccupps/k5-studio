@@ -1,0 +1,31 @@
+name: Bug report
+description: Something in K5 Studio doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time! Please don't attach files from your `backups` folder: they include what your macros type.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen, if you know
+  - type: input
+    id: version
+    attributes:
+      label: K5 Studio version and keyboard firmware
+      description: Both are at the bottom left of the window
+      placeholder: "K5 Studio 1.0.0, firmware 1.05"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Windows and Python version
+      placeholder: "Windows 11, Python 3.14"

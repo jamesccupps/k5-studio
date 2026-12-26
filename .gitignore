@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+
+# Yours, not the project's: preferences, saved profiles, and backups of your
+# keyboard (which include whatever your macros type).
+k5studio.json
+profiles/
+backups/
+
+# Cherry's files don't belong here.
+*.suf
+*.zip
+*.exe
+
+.claude/

@@ -1,0 +1,181 @@
+name: Release
+
+# Build, sign, test and publish the Windows downloads for a v* tag.
+#
+# A tag ending in -signtest (e.g. v1.0.0-signtest.1) runs the same build, signing and tests and
+# publishes nothing: for trying signing without a release. Delete the tag afterwards.
+#
+# 0.x versions are published unsigned, and say so. From 1.0 on nothing is published unless it's signed.
+#
+#   1. No ${{ }} inside a `run:` script: the runner pastes those into the script text. Values
+#      reach the shell through `env:`.
+#   2. Actions are pinned by commit SHA, build tooling by version and hash.
+#   3. Third-party code never runs next to a write token or the signing identity: the build job is
+#      read-only, the signing job installs nothing from PyPI and never runs the program, and only
+#      the publish job, which runs nothing but gh, can write.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the program
+    runs-on: windows-latest
+    outputs:
+      signtest: ${{ steps.tag.outputs.signtest }}
+      signed: ${{ steps.tag.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Check the tag matches the version
+        id: tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          v=$(python -c "from k5studio import __version__; print(__version__)")
+          case "$TAG" in
+            "v$v") echo "signtest=false" >> "$GITHUB_OUTPUT" ;;
+            "v$v-signtest"*) echo "signtest=true" >> "$GITHUB_OUTPUT"
+                             echo "::notice::A signing test of $v: nothing is published" ;;
+            *) echo "::error::$TAG does not match k5studio.__version__ ($v)"; exit 1 ;;
+          esac
+          case "$TAG" in
+            *-signtest*) echo "signed=true" >> "$GITHUB_OUTPUT" ;;
+            v0.*) echo "signed=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "signed=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Test the source
+        run: python -m unittest discover -s tests -t .
+
+      - name: Install build tooling
+        run: "python -m pip install --require-hashes --only-binary=:all: -r packaging/requirements-build.txt"
+
+      - run: python packaging/build_windows.py --program
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: program
+          path: dist/K5Studio
+          if-no-files-found: error
+
+  sign:
+    # K5Studio.exe, the uninstaller and Setup.exe signed by James Cupps through Azure Artifact
+    # Signing, with the account the sibling projects use. Azure accepts GitHub's OIDC token only
+    # from this repository's "release" environment (subject
+    # repo:jamesccupps@148652101/k5-studio@1513070708:environment:release), so no password or key is stored anywhere;
+    # the AZURE_* secrets just say which app registration.
+    name: Sign it and make the downloads
+    needs: build
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write   # the OIDC token Azure signs in with
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: program
+          path: dist/K5Studio
+
+      - name: Sign in to Azure (OIDC)
+        if: needs.build.outputs.signed != 'false'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # The version packaging/authenticode.ps1 imports
+      - name: Install the ArtifactSigning module
+        if: needs.build.outputs.signed != 'false'
+        shell: pwsh
+        run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Repository PSGallery -Scope CurrentUser -Force
+
+      - name: Sign, then make the zip and the installer
+        if: needs.build.outputs.signed != 'false'
+        run: python -I packaging/build_windows.py --package --sign
+
+      - name: Make the zip and the installer, unsigned
+        if: needs.build.outputs.signed == 'false'
+        run: python -I packaging/build_windows.py --package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: downloads
+          path: |
+            dist/K5Studio-Setup.exe
+            dist/K5Studio-win64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  verify:
+    name: Test the downloads
+    needs: [build, sign]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: downloads
+          path: dist
+
+      - name: Unzip, install, self-test and uninstall
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          $v = ($env:TAG -replace '^v', '') -replace '-signtest.*$', ''
+          if ($env:SIGNED -eq 'false') { ./packaging/test_downloads.ps1 -Version $v }
+          else { ./packaging/test_downloads.ps1 -Version $v -Publisher 'CN=James Cupps, O=James Cupps' }
+
+  publish:
+    name: Publish the release
+    needs: [build, verify]
+    if: needs.build.outputs.signtest != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # creating the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: downloads
+          path: dist
+
+      - name: Create the release
+        # Fails if the release already exists: published files are never replaced. A bad file is
+        # fixed with a new version.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --title "K5 Studio ${TAG#v}" --notes-file "release-notes/$TAG.md" --verify-tag \
+            dist/K5Studio-Setup.exe dist/K5Studio-win64.zip dist/SHA256SUMS.txt

@@ -2,7 +2,7 @@
 
 "MACRO", count (u16), speed (u8, 10 = as recorded), then steps:
   01 delay(u32) keys-held bitmap(16)   wait, then hold exactly these keys
-  02 delay(u32)                        wait, then release everything
+  02 delay(u32)                        wait, then release everything (the keyboard also uses it mid-macro)
   00                                   end
 """
 from .layout import BY_NAME, bitmap_to_keys, keys_to_bitmap
@@ -59,7 +59,7 @@ def encode(steps, speed=NORMAL_SPEED):
 
 def decode(raw):
     """-> (steps, speed); ([], 10) for an empty slot."""
-    if raw[:5] != MAGIC:
+    if raw[:5] != MAGIC or len(raw) < 8:
         return [], NORMAL_SPEED
     steps, i = [], 8
     for _ in range(int.from_bytes(raw[5:7], "little")):
@@ -68,6 +68,9 @@ def decode(raw):
         delay = int.from_bytes(raw[i + 1:i + 5], "little")
         if raw[i] == 2:
             steps.append((delay, []))
+            i += 5
+            continue
+        if i + 21 > len(raw):
             break
         steps.append((delay, bitmap_to_keys(raw[i + 5:i + 21])))
         i += 21

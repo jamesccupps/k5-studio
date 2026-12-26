@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>K5 Studio: settings app for the Cherry Xtrfy K5V2 keyboard</title>
+<meta name="description" content="Free, open source settings app for the Cherry Xtrfy K5V2 Compact on Windows: a color for every key, live effect previews, macros, key swaps and profiles.">
+<meta name="theme-color" content="#3a0d17">
+<link rel="canonical" href="https://jamesccupps.github.io/k5-studio/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="James Cupps">
+<meta property="og:title" content="K5 Studio: settings app for the Cherry Xtrfy K5V2 keyboard">
+<meta property="og:description" content="Free, open source settings app for the Cherry Xtrfy K5V2 Compact on Windows: a color for every key, live effect previews, macros, key swaps and profiles.">
+<meta property="og:url" content="https://jamesccupps.github.io/k5-studio/">
+<meta property="og:image" content="https://jamesccupps.github.io/k5-studio/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="K5 Studio: settings app for the Cherry Xtrfy K5V2 keyboard">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="images/icon.png">
+<link rel="apple-touch-icon" href="images/icon.png">
+<meta name="color-scheme" content="light dark">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "K5 Studio",
+  "description": "Unofficial settings app for the Cherry Xtrfy K5V2 Compact keyboard: a color for every key, live previews of the keyboard's own light effects, macros, key swaps, profiles and backups, all saved in the keyboard. Reverse-engineered and documented USB protocol, no network access.",
+  "url": "https://jamesccupps.github.io/k5-studio/",
+  "codeRepository": "https://github.com/jamesccupps/k5-studio",
+  "downloadUrl": "https://github.com/jamesccupps/k5-studio/releases/latest",
+  "applicationCategory": "UtilitiesApplication",
+  "applicationSubCategory": "Keyboard configuration",
+  "operatingSystem": "Windows 10, Windows 11",
+  "image": "https://jamesccupps.github.io/k5-studio/images/social-preview.png",
+  "screenshot": "https://jamesccupps.github.io/k5-studio/images/lighting.png",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "James Cupps", "url": "https://jamesccupps.github.io/" }
+}
+</script>
+<style>
+  :root {
+    --bg: #f8f6f7; --panel: #ffffff; --text: #231a1c; --muted: #67595d; --line: #e6dcde;
+    --accent: #b3152c; --code: #f2ebec; --hero: linear-gradient(160deg, #3a0d17 0%, #111115 100%);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131316; --panel: #1c1d22; --text: #ecebed; --muted: #a59da1; --line: #2e2d34; --accent: #ff7486; --code: #26262d; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Ubuntu, "DejaVu Sans", sans-serif; }
+  a { color: var(--accent); }
+  code { background: var(--code); border-radius: 4px; padding: 1px 5px; font: 14px Consolas, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  header.hero { background: var(--hero); color: #fff; padding: 56px 0 40px; }
+  .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 40px; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 64px; height: 64px; }
+  .brand h1 { margin: 0; font-size: 42px; font-weight: 600; letter-spacing: -0.5px; line-height: 1.1; }
+  .tagline { font-size: 22px; margin: 18px 0 6px; }
+  .facts { color: #dfb9c0; margin: 0 0 26px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 12px 22px; border-radius: 8px; font-weight: 600;
+         text-decoration: none; background: #fff; color: #3a0d17; font-size: 17px; }
+  .btn:hover { background: #fbe6e9; }
+  .btn.ghost { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45); font-weight: 500; font-size: 15px; padding: 10px 16px; }
+  .btn.ghost:hover { background: rgba(255,255,255,.1); }
+  .btn small { font-weight: 400; opacity: .75; font-size: 13px; }
+  .sub { color: #dfb9c0; font-size: 14px; margin-top: 12px; }
+  .sub a { color: #f7dfe3; }
+  .demo { margin: 0; }
+  .demo img { width: 100%; height: auto; display: block; border-radius: 8px; box-shadow: 0 18px 50px rgba(0,0,0,.45); }
+  .demo figcaption { color: #b3969c; font-size: 13px; margin-top: 10px; }
+  section { padding: 44px 0 8px; }
+  h2 { font-size: 26px; margin: 0 0 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .card p + p { margin-top: 8px; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 20px; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); display: block; }
+  .shots figcaption { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  .note { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
+  .install { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  footer { color: var(--muted); font-size: 14px; padding: 40px 0 50px; border-top: 1px solid var(--line); margin-top: 44px; }
+  footer p { margin: 0 0 6px; }
+  @media (max-width: 860px) {
+    .hero-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 600px) {
+    header.hero { padding: 36px 0 28px; }
+    .brand h1 { font-size: 32px; }
+    .brand img { width: 52px; height: 52px; }
+    .tagline { font-size: 19px; }
+  }
+
+  /* More tools from James Cupps */
+  .jc-more-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .jc-more-grid a { display: block; text-decoration: none; background: var(--panel, var(--card, transparent)); border: 1px solid var(--line, rgba(127,127,127,.3));
+                    border-radius: 10px; padding: 14px 16px; color: var(--text, inherit); }
+  .jc-more-grid a:hover { border-color: var(--accent, currentColor); }
+  .jc-more-grid b { display: block; color: var(--accent, inherit); }
+  .jc-more-grid span { color: var(--muted, inherit); font-size: 14px; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="brand"><img width="64" height="64" src="images/icon.png" alt=""><h1>K5 Studio</h1></div>
+      <p class="tagline">The settings app the Cherry Xtrfy K5V2 never came with.</p>
+      <p class="facts">Set the lighting, a color for every key, macros and key swaps from Windows, instead of memorizing Fn shortcuts. Everything is saved in the keyboard, so it stays when you plug it into another PC.</p>
+      <div class="actions">
+        <a class="btn" id="primary" href="https://github.com/jamesccupps/k5-studio/releases/latest/download/K5Studio-Setup.exe">Download for Windows <small id="primary-note">K5Studio-Setup.exe</small></a>
+        <a class="btn ghost" href="https://github.com/jamesccupps/k5-studio/releases/latest/download/K5Studio-win64.zip">Portable zip</a>
+        <a class="btn ghost" href="https://github.com/jamesccupps/k5-studio">Source on GitHub</a>
+      </div>
+      <p class="sub"><span id="version">Free and open source (MIT).</span> Windows 10 and 11 (64-bit). <a href="https://github.com/jamesccupps/k5-studio/releases">All releases</a></p>
+      <p class="sub">Unofficial. For the K5V2 Compact with the US layout: <a href="#keyboards">will it work with mine?</a></p>
+    </div>
+    <figure class="demo">
+      <img src="images/lighting.png" width="1121" height="772" alt="The Lighting page: the whole keyboard drawn in blue with a colored ripple spreading from two keys, and below it the switches, color swatches, themes and typing effects">
+      <figcaption>Shown with a simulated keyboard.</figcaption>
+    </figure>
+  </div>
+</header>
+
+<main class="wrap">
+  <section>
+    <h2>Everything the Fn keys do, and more</h2>
+    <div class="grid">
+      <div class="card"><h3>A color for every key</h3><p>Click or drag over keys and pick a color, or use a theme: Rainbow, Fire, Ocean, Sunset, Forest, Candy or Ice.</p></div>
+      <div class="card"><h3>See effects before you save</h3><p>All seven waves and six typing effects play live in the window, recorded from the keyboard's own lighting code. Click a key, or just type, to try one.</p></div>
+      <div class="card"><h3>Macros</h3><p>Make M1 to M5 type a text or repeat what you record, change the speed, and preview them key by key. They work as soon as they're saved.</p></div>
+      <div class="card"><h3>Swap keys</h3><p>Up to 15 pairs, stored in the keyboard. The keyboard could always do this, but the manual doesn't say so.</p></div>
+      <div class="card"><h3>Profiles and backups</h3><p>Keep a setup per game or mood and switch with one click. Your settings are backed up before every save.</p></div>
+      <div class="card"><h3>Every Fn shortcut, on a picture</h3><p>Point at a key to see what it does with Fn and how long to hold it.</p></div>
+      <div class="card"><h3>The rest of the settings too</h3><p>Key mask, 6-key rollover, key release speed, Fn on left Alt, Esc as <code>~</code>, and USB 3 brightness.</p></div>
+      <div class="card"><h3>Nothing in the background</h3><p>No account, no network access, no service and no driver. Close it and the keyboard keeps everything.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>A closer look</h2>
+    <div class="shots">
+      <figure><img src="images/wave.gif" width="694" height="232" alt="The Diagonal wave effect sweeping a rainbow across the keyboard" loading="lazy"><figcaption>The Diagonal wave, as the keyboard itself draws it.</figcaption></figure>
+      <figure><img src="images/fn-shortcuts.png" width="1121" height="772" alt="The Fn shortcuts page: every key colored by what it does with Fn" loading="lazy"><figcaption>Fn shortcuts: every key, colored by what it does.</figcaption></figure>
+      <figure><img src="images/macros.png" width="1121" height="772" alt="The Macros page: the five macro keys on the keyboard, and the macro being edited" loading="lazy"><figcaption>Macros: type a text or record keys.</figcaption></figure>
+      <figure><img src="images/keys.png" width="1121" height="772" alt="The Keys page: swapped keys in purple, the key mask in green, and switches for the keyboard's other settings" loading="lazy"><figcaption>Keys: swaps, the key mask and the keyboard's other settings.</figcaption></figure>
+    </div>
+    <p class="note">All pictures use a simulated keyboard.</p>
+  </section>
+
+  <section id="keyboards">
+    <h2>Will it work with mine?</h2>
+    <div class="grid">
+      <div class="card"><h3>K5V2 Compact, US layout</h3><p>Firmware 1.05: tested. Firmware 1.04, and the original K5 Compact on 1.04, run the same code and should work, but are untested.</p></div>
+      <div class="card"><h3>European layouts, other firmware</h3><p>The app connects and shows what it finds, but won't save. A <a href="https://github.com/jamesccupps/k5-studio/issues/new/choose">keyboard report</a> helps add yours.</p></div>
+      <div class="card"><h3>Is it safe?</h3><p>It writes only to the memory the Fn shortcuts themselves use, never to the firmware. It was tested on one keyboard, so use it at your own risk, and don't unplug the keyboard while it's saving.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Install</h2>
+    <div class="install">
+      <div class="card" id="windows">
+        <h3>Installer (recommended)</h3>
+        <p><a href="https://github.com/jamesccupps/k5-studio/releases/latest/download/K5Studio-Setup.exe">Download K5Studio-Setup.exe</a> and run it. It installs for your Windows user only, with no admin prompt, adds a Start menu shortcut, and uninstalls from Settings → Apps.</p>
+        <p>This version isn't code-signed yet, so Windows may show <em>Windows protected your PC</em>. If you downloaded it from this page or GitHub, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+      </div>
+      <div class="card" id="portable">
+        <h3>Portable</h3>
+        <p><a href="https://github.com/jamesccupps/k5-studio/releases/latest/download/K5Studio-win64.zip">Download the zip</a>, unzip it somewhere of your own (a USB stick works), and run <code>K5Studio.exe</code>. It keeps its profiles and backups in its own folder.</p>
+      </div>
+      <div class="card" id="use">
+        <h3>Then</h3>
+        <p>Choose keys on the picture, click a color, and press <strong>Save to keyboard</strong>. The keyboard restarts to use the new settings, so it stops typing for 2 to 6 seconds.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Building something for the K5?</h2>
+    <p>The USB commands, memory layout and macro format are in <a href="https://github.com/jamesccupps/k5-studio/blob/main/PROTOCOL.md">PROTOCOL.md</a>, including the commands that can <strong>permanently break the keyboard</strong>. Read that part first.</p>
+  </section>
+
+  <section>
+    <h2>Feedback</h2>
+    <p>Found a bug, or have a K5 it won't save to? <a href="https://github.com/jamesccupps/k5-studio/issues/new/choose">Open an issue</a> on GitHub. Please cover the serial number in photos.</p>
+  </section>
+
+  <section aria-labelledby="jc-more">
+    <h2 id="jc-more">More tools from James Cupps</h2>
+    <div class="jc-more-grid">
+      <a href="https://github.com/jamesccupps/mpk-mini-iv-tools"><b>MPK Macro Studio</b><span>An Akai MPK mini IV as a Windows macro controller</span></a>
+      <a href="https://jamesccupps.github.io/Slate/"><b>Slate</b><span>A fast Notepad replacement for files of any size</span></a>
+      <a href="https://jamesccupps.github.io/HW-Blackbox/"><b>HW Blackbox</b><span>Why did the PC switch off? A black box for Windows</span></a>
+      <a href="https://jamesccupps.github.io/PingerPlot/"><b>PingerPlot</b><span>Where on the path a connection goes wrong</span></a>
+      <a href="https://jamesccupps.github.io/UnifiStockWatcher/"><b>UniFi Stock Watcher</b><span>Know the moment something is back in stock</span></a>
+      <a href="https://jamesccupps.github.io/"><b>Everything else</b><span>Every project, on one page</span></a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>K5 Studio is free and open source under the MIT license, made by <a href="https://jamesccupps.github.io/">James Cupps</a>. <a href="https://github.com/jamesccupps/k5-studio">github.com/jamesccupps/k5-studio</a></p>
+    <p>Not affiliated with Cherry or Xtrfy. Cherry, Xtrfy and K5 are trademarks of their owners.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // The big button is for a Windows PC. Elsewhere it says so, and a phone gets the release page to send to a PC.
+  var ua = navigator.userAgent || "";
+  var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  // (an iPad says it's a Mac, but has a touch screen)
+  var phone = /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.userAgentData && navigator.userAgentData.mobile) ||
+    (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
+  var windows = /Win/i.test(platform + " " + ua) && !phone;
+  var primary = document.getElementById("primary"), note = document.getElementById("primary-note");
+  if (phone) {
+    primary.href = "https://github.com/jamesccupps/k5-studio/releases/latest";
+    primary.firstChild.nodeValue = "Get it for your PC ";
+    note.textContent = "Windows 10 and 11";
+  } else if (!windows) {
+    note.textContent = "Windows 10 and 11 only";
+  }
+  // The latest version, from GitHub (the page works without it).
+  try {
+    fetch("https://api.github.com/repos/jamesccupps/k5-studio/releases/latest").then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (d && d.tag_name) document.getElementById("version").textContent = "Version " + d.tag_name.replace(/^v/, "") + ", free and open source (MIT).";
+    }).catch(function () {});
+  } catch (e) {}
+})();
+</script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f6ece1ad4b974c3dab36135a09e60ca4"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

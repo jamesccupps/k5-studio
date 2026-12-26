@@ -77,7 +77,7 @@ doubles the limit on the light all keys can give together.
 | Step | Means |
 |---|---|
 | `01 delay32 bitmap(16)` | Wait, then hold exactly these keys (same bitmap as the key mask) |
-| `02 delay32` | Wait, then release everything |
+| `02 delay32` | Wait, then release everything. The keyboard writes this for every "all keys up", also in the middle |
 | `00` | End |
 
 Delays are in milliseconds. Macros are read from flash as they play, so a new one works at once.

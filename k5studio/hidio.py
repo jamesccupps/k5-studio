@@ -44,7 +44,9 @@ _setup.SetupDiDestroyDeviceInfoList.argtypes = [C.c_void_p]
 _k32.CreateFileW.restype = C.c_void_p
 _k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, C.c_void_p, W.DWORD, W.DWORD, C.c_void_p]
 _k32.CloseHandle.argtypes = [C.c_void_p]
-_k32.CreateEventW.restype = C.c_void_p
+_k32.CreateEventW.restype = _k32.CreateMutexW.restype = C.c_void_p
+_k32.CreateMutexW.argtypes = [C.c_void_p, W.BOOL, W.LPCWSTR]
+_k32.ReleaseMutex.argtypes = [C.c_void_p]
 _k32.CreateEventW.argtypes = [C.c_void_p, W.BOOL, W.BOOL, W.LPCWSTR]
 _k32.WaitForSingleObject.argtypes = [C.c_void_p, W.DWORD]
 _k32.GetOverlappedResult.argtypes = [C.c_void_p, C.c_void_p, C.POINTER(W.DWORD), W.BOOL]
@@ -75,6 +77,8 @@ def _paths():
             i += 1
             need = W.DWORD()
             _setup.SetupDiGetDeviceInterfaceDetailW(info, C.byref(d), None, 0, C.byref(need), None)
+            if need.value < 8:
+                continue  # it vanished while we were looking
             buf = C.create_string_buffer(need.value)
             C.cast(buf, C.POINTER(W.DWORD))[0] = 8 if C.sizeof(C.c_void_p) == 8 else 6
             if _setup.SetupDiGetDeviceInterfaceDetailW(info, C.byref(d), buf, need, None, None):
@@ -83,8 +87,9 @@ def _paths():
         _setup.SetupDiDestroyDeviceInfoList(info)
 
 
-def find():
-    """Path of the K5's configuration interface, or None."""
+def find_all():
+    """Paths of the configuration interface of every K5 plugged in."""
+    found = []
     tag = f"vid_{VID:04x}&pid_{PID:04x}"
     for path in _paths():
         if tag not in path.lower():
@@ -104,26 +109,48 @@ def find():
             _hid.HidP_GetCaps(pre, C.byref(caps))
             _hid.HidD_FreePreparsedData(pre)
             if (caps.page, caps.usage, caps.in_len, caps.out_len) == (1, 0, 65, 65):
-                return path
+                found.append(path)
         finally:
             _k32.CloseHandle(h)
-    return None
+    return found
+
+
+def find():
+    """Path of the K5's configuration interface, or None."""
+    return next(iter(find_all()), None)
 
 
 class Device:
-    def __init__(self, path=None):
-        path = path or find()
-        if not path:
-            raise DeviceError("Xtrfy K5 not found. Is it plugged in?")
-        h = _k32.CreateFileW(path, 0xC0000000, 3, None, 3, FILE_FLAG_OVERLAPPED, None)
-        if h == INVALID:
-            raise DeviceError(f"Could not open the keyboard (Windows error {C.get_last_error()})")
-        self._h = h
+    """The open keyboard. Only one program at a time: replies don't say which request they answer."""
+
+    def __init__(self):
+        self._h = None
+        self._lock = _k32.CreateMutexW(None, False, "Local\\JamesCupps.K5Studio.device")
+        if _k32.WaitForSingleObject(self._lock, 5000) not in (0, 0x80):  # 0x80: its last owner crashed
+            _k32.CloseHandle(self._lock)
+            raise DeviceError("Another copy of K5 Studio is using the keyboard.")
+        try:
+            paths = find_all()
+            if not paths:
+                raise DeviceError("Xtrfy K5 not found. Is it plugged in?")
+            if len(paths) > 1:
+                raise DeviceError("More than one K5 is plugged in. Unplug all but the one to change.")
+            h = _k32.CreateFileW(paths[0], 0xC0000000, 3, None, 3, FILE_FLAG_OVERLAPPED, None)
+            if h == INVALID:
+                raise DeviceError(f"Could not open the keyboard (Windows error {C.get_last_error()})")
+            self._h = h
+        except BaseException:
+            self.close()
+            raise
 
     def close(self):
         if self._h:
             _k32.CloseHandle(self._h)
             self._h = None
+        if self._lock:
+            _k32.ReleaseMutex(self._lock)
+            _k32.CloseHandle(self._lock)
+            self._lock = None
 
     def __enter__(self):
         return self

@@ -11,7 +11,10 @@ _scale = 1.0
 def setup(root):
     """Call once, right after creating the window."""
     global _scale
-    _scale = max(1.0, root.winfo_fpixels("1i") / 96)
+    dpi = root.winfo_fpixels("1i") / 96
+    # The window is about 790 x 1140 at 100%: shrink it on a small screen rather than lose the Save button.
+    _scale = max(.6, min(dpi, (root.winfo_screenheight() - 80 * dpi) / 800, root.winfo_screenwidth() / 1150))
+    root.tk.call("tk", "scaling", _scale * 96 / 72)
     root.configure(bg=BG)
     root.bind("<Map>", lambda e: e.widget is root and _dark_title(root), add="+")
 

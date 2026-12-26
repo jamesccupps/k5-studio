@@ -2,22 +2,25 @@
 import ctypes
 import json
 import re
+import sys
 import time
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog
 
 from . import __version__, effects, hidio, looks, macros
 from .hidio import DeviceError
 from .layout import BY_NAME, FN, KEYS, WIDTH
+from .paths import data_dir, write_safely
 from .protocol import Keyboard
-from .settings import MODE_CUSTOM, MODE_MASK, MODE_WAVE, Settings
+from .settings import MODE_CUSTOM, MODE_MASK, MODE_WAVE, BlankSettings, Settings
 from .widgets import (BG, DIM, GOOD, LINE, PANEL, TEXT, WARN, Button, Segmented, Slider, Tile, Toggle, app_icon,
                       entry, font, frame, label, listbox, px, setup, strip)
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = data_dir()
 PREFS, BACKUPS, PROFILES = ROOT / "k5studio.json", ROOT / "backups", ROOT / "profiles"
-STASH = BACKUPS / "macros-being-restored.json"  # exists only while a restart has cleared macros
+STASH = BACKUPS / "save-in-progress.json"  # what a save under way must end with: settings, cleared macros
 KEEP_BACKUPS = 30
 FRAME = 50  # ms between animation frames
 SWATCHES = ["#ff0000", "#ff6000", "#ffc000", "#80ff00", "#00ff00", "#00ffa0",
@@ -40,7 +43,7 @@ def key_from_event(e):
     return BY_NAME.get(name)
 
 
-RESTARTING = "Saved. The keyboard is restarting (about 2 seconds)…"
+RESTARTING = "Saved. The keyboard is restarting (a few seconds)…"
 REPLUG = "Saved, but the keyboard didn't restart. Unplug it and plug it back in to use the new settings."
 
 
@@ -196,6 +199,10 @@ class App(tk.Tk):
         self._timer = None
         self._restart_by = 0                # give up waiting for a restart after this time
         self.pending = self._gone = self._loading = self.connected = False
+        self.saved = None                   # what a save under way should leave on the keyboard
+        self.notice = ""                    # something the user should know, shown until the next save
+        self._cleared = False               # a restart has cleared macros that aren't back yet
+        self._closing = 0                   # close as soon as the macros are back, or at this time
         self.blocked = None                 # why this keyboard can't be saved to, if it can't
         self.firmware, self.page, self.preview = (0, 0, 0), None, None
         self._hits, self._hit_id, self._play = [], 0, None  # typing-effect and macro previews under way
@@ -435,10 +442,32 @@ class App(tk.Tk):
             text="Point at a key to see what it does with Fn." if k is None else
             f"Fn + {k.name}:  {FN[k.name][1]}" if k.name in FN else f"{k.name} does nothing extra with Fn.")
 
+    def report_callback_exception(self, kind, error, tb):
+        """An unexpected error: say so and keep a record, where Tk would only print to a console nobody sees."""
+        text = "".join(traceback.format_exception(kind, error, tb))
+        if sys.stderr:
+            sys.stderr.write(text)
+        try:
+            write_safely(ROOT / "error.log", f"K5 Studio {__version__}, {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}")
+            where = f"\n\nDetails are in {ROOT / 'error.log'}"
+        except OSError:
+            where = ""
+        if text != self._last_error:  # not once per animation frame
+            self._last_error = text
+            messagebox.showerror("K5 Studio", f"Something went wrong: {error}{where}", parent=self)
+
+    _last_error = None
+
     # connection
     def _poll(self):
         if self._timer:
             self.after_cancel(self._timer)
+        try:
+            self._check_connection()
+        finally:  # whatever went wrong, keep looking
+            self._timer = self.after(200 if self.pending or self._closing else 1000, self._poll)
+
+    def _check_connection(self):
         try:
             here = self._is_connected()
         except OSError:
@@ -449,12 +478,16 @@ class App(tk.Tk):
                 self._refresh()
         elif not self.connected:
             self.connected = True
-            if self._gone:
+            restarted = self._gone
+            self._load()  # first: it puts macros back, which needs to know a restart was pending
+            if self.connected and restarted and self.pending:
                 self.pending = False
-            self._load()
+                self._refresh()
         elif self.pending and time.monotonic() > self._restart_by:
             self._refresh()
-        self._timer = self.after(200 if self.pending else 1000, self._poll)
+        if self._closing and (not self._cleared or time.monotonic() > self._closing):
+            self._closing = 0
+            self.after_idle(self._finish_closing)
 
     def destroy(self):
         for timer in (self._timer, self._animation):
@@ -463,10 +496,21 @@ class App(tk.Tk):
         super().destroy()
 
     def close(self):
-        macros_changed = self.macro_edit != self.macro_stored
-        if (self._dirty() or macros_changed) and not messagebox.askokcancel(
+        if self._closing:
+            return
+        if (self._dirty() or self.macro_edit != self.macro_stored) and not messagebox.askokcancel(
                 "Unsaved changes", "You have changes that aren't saved to the keyboard. Close anyway?", parent=self):
             return
+        if self._cleared:  # the keyboard is restarting and its macros exist only on this PC
+            self._closing = time.monotonic() + 12
+            self.message.config(text="Putting your macros back, then closing…", fg=GOOD)
+        else:
+            self.destroy()
+
+    def _finish_closing(self):
+        if self._cleared:
+            messagebox.showwarning("Macros", "The keyboard didn't come back in time. Open K5 Studio with it plugged in to "
+                                   "put its macros back.", parent=self)
         self.destroy()
 
     def _load(self):
@@ -474,11 +518,12 @@ class App(tk.Tk):
         try:
             with self._open() as k:
                 self.firmware, self.blocked = k.version(), k.why_unsupported()
-                if not self.blocked:
-                    self._restore_macros(k)
+                unfinished = None if self.blocked else self._restore_macros(k)
                 self.stored = k.read_settings()
                 fresh = [k.read_macro(i) for i in range(5)]
-        except (DeviceError, ValueError) as e:
+        except BlankSettings:
+            return self._offer_repair()
+        except (DeviceError, ValueError, OSError) as e:
             self.connected = False  # still starting up: the next poll tries again
             self.status.config(text=str(e), fg=WARN)
             return
@@ -486,6 +531,28 @@ class App(tk.Tk):
                            for new, old, was in zip(fresh, self.macro_edit, self.macro_stored)]
         self.macro_stored = fresh
         self.edit = keep or self.stored.copy()
+        if self.pending and self.saved is not None and self.stored != self.saved:
+            self.edit = keep or self.saved.copy()
+            self.notice = "An Fn shortcut changed the settings during the save. Save again to use yours."
+        elif unfinished and not self.pending and not keep:
+            self.edit = self.stored.with_choices_of(unfinished)
+            if self._dirty():
+                self.notice = "The last save was cut short. Click Save to put your settings back, or Undo to leave them."
+        self._show()
+
+    def _offer_repair(self):
+        """The keyboard's settings are blank: a save was cut short. Offer the newest backup of them."""
+        backup = None
+        for f in sorted(BACKUPS.glob("before-save-*"), reverse=True):
+            try:
+                backup = self._read_backup(f)[0]
+                break
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+        self.stored = Settings.example()
+        self.stored.brightness = 0  # differs from what's offered, so Save is on
+        self.edit = self.edit or backup or Settings.example()
+        self.notice = "A save was cut short. Click Save to put your settings back."
         self._show()
 
     # window <-> settings
@@ -494,6 +561,7 @@ class App(tk.Tk):
 
     def _dirty(self):
         return self.edit is not None and self.edit != self.stored
+
 
     def _show(self):
         s = self.edit
@@ -530,7 +598,7 @@ class App(tk.Tk):
         self._refresh()
 
     def _refresh(self):
-        s, dirty = self.edit, self._dirty()
+        s, dirty = self.edit, self._dirty() or self.macro_edit != self.macro_stored
         self.save_btn.enable(dirty and self._can_save())
         self.undo_btn.enable(dirty)
         if self.connected:
@@ -544,7 +612,7 @@ class App(tk.Tk):
             waiting = time.monotonic() < self._restart_by
             self.message.config(text=RESTARTING if waiting else REPLUG, fg=GOOD if waiting else WARN)
         else:
-            self.message.config(text=self.blocked or ("Unsaved changes" if dirty else ""), fg=WARN)
+            self.message.config(text=self.blocked or self.notice or ("Unsaved changes" if dirty else ""), fg=WARN)
         if s is None:
             return
         self.swap_list.delete(0, "end")
@@ -710,7 +778,7 @@ class App(tk.Tk):
     def _set_mask(self):
         if self.edit is None:
             return
-        keys = [k for k in KEYS if k in self.view.selected]
+        keys = [k for k in KEYS if k in self.view.selected and k.name != "Fn"]  # Fn always works
         if not keys and self.edit.mode == MODE_MASK:
             self.edit.mode = MODE_CUSTOM
         self.edit.mask = keys
@@ -747,8 +815,12 @@ class App(tk.Tk):
         i = self._slot()
         if i is None:
             return
+        if len(steps) > macros.MAX_STEPS:
+            messagebox.showinfo("Macro", "That's too long for the keyboard, so nothing was changed. The most is about "
+                                f"{macros.MAX_STEPS // 2} key presses.", parent=self)
+            return
         self.macro_edit[i] = (steps, speed or (self.macro_edit[i][1] if steps else 10))
-        self._list_macros()
+        self._refresh()
 
     def _macro_text(self):
         try:
@@ -770,11 +842,12 @@ class App(tk.Tk):
             return
         try:
             with self._open() as k:
+                self._restore_macros(k)
                 k.save_macro(i, *self.macro_edit[i])
                 self.macro_edit[i] = self.macro_stored[i] = k.read_macro(i)
-        except (DeviceError, ValueError) as e:
+        except (DeviceError, ValueError, OSError) as e:
             messagebox.showerror("Macro", str(e), parent=self)
-        self._list_macros()
+        self._refresh()
 
     # saving
     def _agree(self):
@@ -783,65 +856,129 @@ class App(tk.Tk):
         if not messagebox.askokcancel(
                 "Before the first save",
                 "K5 Studio is unofficial. It saves to the same memory the keyboard's own Fn shortcuts use, and it "
-                "can't write to the keyboard's firmware. After saving, the keyboard restarts and stops typing for about 2 "
+                "can't write to the keyboard's firmware. After saving, the keyboard restarts and stops typing for a few "
                 "seconds.\n\nDon't unplug the keyboard while saving. If a save is cut "
                 "short, the keyboard should start with its factory settings.\n\nSave now?", parent=self):
             return False
         self.prefs["agreed"] = True
-        PREFS.write_text(json.dumps(self.prefs))
+        try:
+            write_safely(PREFS, json.dumps(self.prefs))
+        except OSError:
+            pass  # it only asks again next time
         return True
 
     def save(self):
+        """Write everything that changed: macros and swaps apply at once, the rest after a restart."""
         if self.edit is None or not self._agree():
             return
         try:
             with self._open() as k:
-                if (now := k.read_settings()) != self.stored:
-                    self.stored = now
-                    if not messagebox.askokcancel("Settings changed", "The keyboard's settings changed since they were "
-                                                  "loaded, probably from an Fn shortcut. Save yours over them?", parent=self):
-                        return self._refresh()
-                BACKUPS.mkdir(exist_ok=True)
-                (BACKUPS / f"before-save-{time.strftime('%Y%m%d-%H%M%S')}.bin").write_bytes(bytes(self.stored))
-                for old in sorted(BACKUPS.glob("before-save-*.bin"))[:-KEEP_BACKUPS]:
-                    old.unlink()
-                only_swaps = self.stored.copy()
-                only_swaps.swaps = self.edit.swaps
-                if only_swaps == self.edit and not self.pending:
-                    k.set_swaps_live(self.edit.swaps)
-                else:
-                    k.save_settings(self.edit)
-                    self.pending = True
-                    self._restart(k)
-                self.stored = self.edit.copy()
+                self._save_to(k)
         except (DeviceError, ValueError, OSError) as e:
-            messagebox.showerror("Save", str(e), parent=self)
+            messagebox.showerror("Save", f"{str(e)[:1].upper()}{str(e)[1:]}", parent=self)
         self._show()
         self._poll()
 
-    def _restart(self, k):
+    def _save_to(self, k):
+        self._restore_macros(k)  # a restart that went wrong may have left some waiting
+        try:
+            now = k.read_settings()
+        except BlankSettings:
+            now = self.stored
+        if now != self.stored:
+            self.stored = now
+            if not messagebox.askokcancel("Settings changed", "The keyboard's settings changed since they were loaded, "
+                                          "probably from an Fn shortcut. Save yours over them?", parent=self):
+                return
+        self._back_up()
+        for i in range(5):
+            if self.macro_edit[i] != self.macro_stored[i]:
+                k.save_macro(i, *self.macro_edit[i])
+                self.macro_edit[i] = self.macro_stored[i] = k.read_macro(i)
+        self.edit = self.edit.cleaned()
+        if not self._dirty():
+            return
+        only_swaps = self.stored.copy()
+        only_swaps.swaps = self.edit.swaps
+        if only_swaps == self.edit and not self.pending and not self.notice:
+            k.set_swaps_live(self.edit.swaps)
+            self.stored = k.read_settings()
+            if self.stored == self.edit:
+                return
+            # The keyboard was still running older settings and saved those too: do it the full way.
         plan = k.restart_plan()
-        if plan[2]:
-            STASH.write_text(json.dumps({str(i): k.read_macro_raw(i).hex() for i in plan[2]}))
-        self._restart_by, self._gone = time.monotonic() + 8, False
-        if k.restart(plan):
+        macros_now = k.read_macros_twice(plan[2])
+        # On disk before anything on the keyboard changes, for when power or the cable goes halfway.
+        write_safely(STASH, json.dumps({"settings": bytes(self.edit).hex(),
+                                        "macros": {str(i): raw.hex() for i, raw in macros_now.items()}}))
+        k.save_settings(self.edit)
+        self.stored, self.saved, self.notice = self.edit.copy(), self.edit.copy(), ""
+        self.pending, self._gone, self._restart_by = True, False, time.monotonic() + 8
+        try:
+            self._cleared = bool(plan[2])
+            restarted = k.restart(plan, self.edit)
+        except DeviceError:
+            self._restart_by = 0
+            raise
+        if restarted:
             self.connected, self._gone = False, True  # the poll picks it up when it's back
         else:
             self._restart_by = 0
             self._restore_macros(k)
 
+    def _back_up(self):
+        BACKUPS.mkdir(parents=True, exist_ok=True)
+        write_safely(BACKUPS / f"before-save-{time.strftime('%Y%m%d-%H%M%S')}.json",
+                     self._as_backup(self.stored, self.macro_stored))
+        for old in sorted(BACKUPS.glob("before-save-*"))[:-KEEP_BACKUPS]:
+            old.unlink()
+
     def _restore_macros(self, k):
-        """Put back macros that a restart cleared, even if the app was closed in between."""
+        """Finish a save that restarted the keyboard: put back the macros that cleared, even if the app was
+        closed in between. Returns the settings it should have left if the keyboard has others."""
         try:
-            saved = json.loads(STASH.read_text())
-        except (OSError, ValueError):
+            data = json.loads(STASH.read_text())
+            settings = Settings(bytes.fromhex(data["settings"]))
+            wanted = {int(slot): bytes.fromhex(raw) for slot, raw in data["macros"].items()}
+            if not all(0 <= i < 5 and raw[:5] == macros.MAGIC for i, raw in wanted.items()):
+                raise ValueError("not macros")
+        except FileNotFoundError:
             return
-        for slot, raw in saved.items():
-            if not k.read_macro_raw(int(slot)):
-                k.write_macro_raw(int(slot), bytes.fromhex(raw))
-        STASH.unlink()
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return self._set_aside(STASH)  # unreadable: keep the file, but don't let it block connecting
+        # With identical serial numbers, the settings just saved are what tells one K5 from another.
+        try:
+            same = k.read_settings() == settings
+        except BlankSettings:
+            same = False
+        if wanted and not same and not messagebox.askyesno(
+                "Macros waiting", "Some macros weren't put back after an earlier save. Put them on the keyboard that's "
+                "plugged in now?\n\nChoose No if this is a different keyboard, or if you no longer want them.", parent=self):
+            self._cleared = False
+            return self._set_aside(STASH)
+        for slot, raw in wanted.items():
+            now = k.read_macro_raw(slot)
+            # Just after our own restart the slot must end up exactly as it was. Otherwise only fill an
+            # empty one: a macro may have been recorded on the keyboard since.
+            if now != raw and (self.pending or not now):
+                k.write_macro_raw(slot, raw)
+        if any(k.read_macro_raw(i) != raw for i, raw in wanted.items()):
+            self._set_aside(STASH)
+        else:
+            STASH.unlink()
+        self._cleared = False
+        return None if same else settings
+
+    @staticmethod
+    def _set_aside(path):
+        try:
+            path.replace(path.with_name(f"unfinished-save-{time.strftime('%Y%m%d-%H%M%S')}.json"))
+        except OSError:
+            pass
 
     def undo(self):
+        self.notice = ""
+        self.macro_edit = list(self.macro_stored)
         if self.stored is not None:
             self.edit = self.stored.copy()
             self._show()
@@ -861,8 +998,8 @@ class App(tk.Tk):
 
     def _read_profile(self, path):
         try:
-            return Settings(bytes.fromhex(json.loads(path.read_text())["settings"]))
-        except (OSError, ValueError, KeyError, TypeError):
+            return self.stored.with_choices_of(self._read_backup(path)[0])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):  # the last: no keyboard yet
             return None
 
     def _preview_profile(self):
@@ -877,14 +1014,18 @@ class App(tk.Tk):
         if self.edit is None:
             return
         name = simpledialog.askstring("Save profile", "Name for this profile:", parent=self)
-        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "").strip(" .")[:40]
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name or "").strip(" .")[:40].strip(" .")
         if not name:
             return
+        if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name):
+            name += " profile"  # Windows reserves these names
         path = PROFILES / f"{name}.json"
         if path.exists() and not messagebox.askokcancel("Save profile", f"Replace the profile “{name}”?", parent=self):
             return
-        PROFILES.mkdir(exist_ok=True)
-        path.write_text(json.dumps({"k5studio": 1, "settings": bytes(self.edit).hex()}, indent=1))
+        try:
+            write_safely(path, json.dumps({"k5studio": 1, "settings": bytes(self.edit).hex()}, indent=1))
+        except OSError as e:
+            messagebox.showerror("Save profile", f"Couldn't save the profile: {e}", parent=self)
         self._list_profiles(name)
 
     def use_profile(self):
@@ -902,35 +1043,86 @@ class App(tk.Tk):
         path = self._profile_path()
         if path and messagebox.askokcancel("Delete profile", f"Delete the profile “{path.stem}”? This can't be undone.",
                                            parent=self):
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                messagebox.showerror("Delete profile", f"Couldn't delete it: {e}", parent=self)
             self._list_profiles()
 
     # backup files
+    @staticmethod
+    def _as_backup(settings, macro_list):
+        return json.dumps({"k5studio": 1, "settings": bytes(settings).hex(),
+                           "macros": [macros.encode(*m).hex() for m in macro_list]}, indent=1)
+
+    @staticmethod
+    def _read_backup(path):
+        """(settings, macros or None) from a backup, a profile, or an early version's .bin copy."""
+        raw = Path(path).read_bytes()
+        if raw[:1] != b"{":
+            return Settings(raw), None
+        data = json.loads(raw)
+        loaded = [macros.decode(bytes.fromhex(m)) for m in data["macros"]] if "macros" in data else None
+        if loaded is not None and (len(loaded) != 5 or any(len(s) > macros.MAX_STEPS for s, _ in loaded)):
+            raise ValueError("wrong macros")
+        return Settings(bytes.fromhex(data["settings"])), loaded
+
     def _export(self):
         if self.edit is None:
             return
         path = filedialog.asksaveasfilename(parent=self, defaultextension=".json", initialfile="my-k5.json",
                                             filetypes=[("K5 backup", "*.json")])
         if path:
-            Path(path).write_text(json.dumps({
-                "k5studio": 1, "settings": bytes(self.edit).hex(),
-                "macros": [macros.encode(*m).hex() for m in self.macro_edit]}, indent=1))
+            try:
+                write_safely(Path(path), self._as_backup(self.edit, self.macro_edit))
+            except (OSError, ValueError) as e:
+                messagebox.showerror("Backup", f"Couldn't save the backup: {e}", parent=self)
 
     def _import(self):
-        path = filedialog.askopenfilename(parent=self, filetypes=[("K5 backup", "*.json")])
-        if not path or self.edit is None:
+        if self.edit is None:
+            return
+        path = filedialog.askopenfilename(parent=self, initialdir=str(BACKUPS) if BACKUPS.is_dir() else None,
+                                          filetypes=[("K5 backup", "*.json *.bin")])
+        if not path:
             return
         try:
-            data = json.loads(Path(path).read_text())
-            settings = Settings(bytes.fromhex(data["settings"]))
-            loaded = [macros.decode(bytes.fromhex(m)) for m in data["macros"]]
-            if len(loaded) != 5:
-                raise ValueError
-        except (OSError, ValueError, KeyError, TypeError):
+            settings, loaded = self._read_backup(path)
+            settings = self.stored.with_choices_of(settings)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             messagebox.showerror("Backup", "That file isn't a K5 Studio backup.", parent=self)
             return
-        self.edit, self.macro_edit = settings, loaded
+        self.edit, self.macro_edit = settings, loaded or self.macro_edit
         self._show()
+
+
+def self_test(report):
+    """Build every page without a keyboard, and check the data folder. For testing the packaged app."""
+    lines, code = [f"K5 Studio {__version__}", f"data: {ROOT}", f"python: {sys.version.split()[0]}"], 0
+    try:
+        def no_keyboard():
+            raise DeviceError("self-test")
+        app = App(no_keyboard, lambda: False)
+        app.stored = Settings.example()
+        app.edit = app.stored.copy()
+        app._show()
+        for page in app.PAGES:
+            app.go(page)
+            app._tick()
+            app.update()
+        for n in range(7):
+            effects.wave(n, 1000)
+        app.destroy()
+        existed = ROOT.is_dir()
+        write_safely(ROOT / "self-test.tmp-check", "ok")
+        (ROOT / "self-test.tmp-check").unlink()
+        if not existed:
+            ROOT.rmdir()
+        lines.append("ok")
+    except Exception:
+        lines.append(traceback.format_exc())
+        code = 1
+    Path(report).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return code
 
 
 def _show_running_copy():
@@ -943,12 +1135,16 @@ def _show_running_copy():
     return bool(h)
 
 
-def main():
-    if _show_running_copy():  # two copies would talk over each other
-        return
+def main(args=()):
+    if args[:1] == ["--self-test"] and len(args) == 2:
+        return self_test(args[1])
+    ctypes.windll.kernel32.CreateMutexW(None, False, "JamesCupps.K5Studio")  # Setup looks for it; held until exit
+    if _show_running_copy():
+        return 0
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("K5Studio")  # its own taskbar icon
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("JamesCupps.K5Studio")  # its own taskbar icon
     except (AttributeError, OSError):
         pass
     App().mainloop()
+    return 0

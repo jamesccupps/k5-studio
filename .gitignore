@@ -13,3 +13,7 @@ backups/
 *.exe
 
 .claude/
+
+# Build output
+build/
+dist/

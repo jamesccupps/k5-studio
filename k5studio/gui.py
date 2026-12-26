@@ -43,7 +43,7 @@ def key_from_event(e):
     return BY_NAME.get(name)
 
 
-RESTARTING = "Saved. The keyboard is restarting (about 2 seconds)…"
+RESTARTING = "Saved. The keyboard is restarting (a few seconds)…"
 REPLUG = "Saved, but the keyboard didn't restart. Unplug it and plug it back in to use the new settings."
 
 
@@ -856,7 +856,7 @@ class App(tk.Tk):
         if not messagebox.askokcancel(
                 "Before the first save",
                 "K5 Studio is unofficial. It saves to the same memory the keyboard's own Fn shortcuts use, and it "
-                "can't write to the keyboard's firmware. After saving, the keyboard restarts and stops typing for about 2 "
+                "can't write to the keyboard's firmware. After saving, the keyboard restarts and stops typing for a few "
                 "seconds.\n\nDon't unplug the keyboard while saving. If a save is cut "
                 "short, the keyboard should start with its factory settings.\n\nSave now?", parent=self):
             return False

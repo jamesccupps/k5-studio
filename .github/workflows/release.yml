@@ -66,7 +66,7 @@ jobs:
     # K5Studio.exe, the uninstaller and Setup.exe signed by James Cupps through Azure Artifact
     # Signing, with the account the sibling projects use. Azure accepts GitHub's OIDC token only
     # from this repository's "release" environment (subject
-    # repo:jamesccupps/k5-studio:environment:release), so no password or key is stored anywhere;
+    # repo:jamesccupps@148652101/k5-studio@1513070708:environment:release), so no password or key is stored anywhere;
     # the AZURE_* secrets just say which app registration.
     name: Sign it and make the downloads
     needs: build

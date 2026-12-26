@@ -27,7 +27,6 @@ into another PC.
 - **Every Fn shortcut** on a picture of the keyboard, with how long to hold it.
 - **The rest of the Fn settings too:** key mask, 6-key rollover, key release speed, Fn on left Alt, Esc as `~`, USB 3 mode.
 - **Nothing in the background:** no account, no network access, no service, no driver. Pure Python standard library.
-- **Signed downloads.** The installer and the program are code-signed by James Cupps.
 
 ![The Diagonal wave effect sweeping a rainbow across the keyboard](site/images/wave.gif)
 
@@ -58,8 +57,9 @@ won't save, a [keyboard report](https://github.com/jamesccupps/k5-studio/issues/
 - It installs for your Windows user only, with no admin prompt, into `%LOCALAPPDATA%\Programs\K5 Studio`.
 - It adds a Start menu shortcut (and a desktop one if you tick it) and appears in **Settings → Apps** for uninstalling.
 - Profiles and backups are kept in `%APPDATA%\K5 Studio`, and uninstalling leaves them there.
-- The installer and the app are code-signed by **James Cupps**. If SmartScreen warns about a new release, **More info**
-  shows that publisher. Each release lists the SHA-256 of its files in `SHA256SUMS.txt`.
+- This version **isn't code-signed yet**, so Windows may show *Windows protected your PC*. Download it only from this
+  repository, compare its SHA-256 with `SHA256SUMS.txt` in the release if you like, then choose **More info → Run anyway**.
+  If Smart App Control blocks it, run K5 Studio from source instead.
 
 **Portable:** download [`K5Studio-win64.zip`](https://github.com/jamesccupps/k5-studio/releases/latest/download/K5Studio-win64.zip), unzip it somewhere of your
 own and run `K5Studio.exe`. It keeps its profiles and backups in its own folder.

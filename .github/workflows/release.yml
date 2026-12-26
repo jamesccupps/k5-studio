@@ -5,6 +5,8 @@ name: Release
 # A tag ending in -signtest (e.g. v1.0.0-signtest.1) runs the same build, signing and tests and
 # publishes nothing: for trying signing without a release. Delete the tag afterwards.
 #
+# 0.x versions are published unsigned, and say so. From 1.0 on nothing is published unless it's signed.
+#
 #   1. No ${{ }} inside a `run:` script: the runner pastes those into the script text. Values
 #      reach the shell through `env:`.
 #   2. Actions are pinned by commit SHA, build tooling by version and hash.
@@ -25,6 +27,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       signtest: ${{ steps.tag.outputs.signtest }}
+      signed: ${{ steps.tag.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -46,6 +49,11 @@ jobs:
             "v$v-signtest"*) echo "signtest=true" >> "$GITHUB_OUTPUT"
                              echo "::notice::A signing test of $v: nothing is published" ;;
             *) echo "::error::$TAG does not match k5studio.__version__ ($v)"; exit 1 ;;
+          esac
+          case "$TAG" in
+            *-signtest*) echo "signed=true" >> "$GITHUB_OUTPUT" ;;
+            v0.*) echo "signed=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "signed=true" >> "$GITHUB_OUTPUT" ;;
           esac
 
       - name: Test the source
@@ -90,6 +98,7 @@ jobs:
           path: dist/K5Studio
 
       - name: Sign in to Azure (OIDC)
+        if: needs.build.outputs.signed != 'false'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906  # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -98,11 +107,17 @@ jobs:
 
       # The version packaging/authenticode.ps1 imports
       - name: Install the ArtifactSigning module
+        if: needs.build.outputs.signed != 'false'
         shell: pwsh
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.8 -Repository PSGallery -Scope CurrentUser -Force
 
       - name: Sign, then make the zip and the installer
+        if: needs.build.outputs.signed != 'false'
         run: python -I packaging/build_windows.py --package --sign
+
+      - name: Make the zip and the installer, unsigned
+        if: needs.build.outputs.signed == 'false'
+        run: python -I packaging/build_windows.py --package
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -114,8 +129,8 @@ jobs:
           if-no-files-found: error
 
   verify:
-    name: Test the signed downloads
-    needs: sign
+    name: Test the downloads
+    needs: [build, sign]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -131,9 +146,11 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.build.outputs.signed }}
         run: |
           $v = ($env:TAG -replace '^v', '') -replace '-signtest.*$', ''
-          ./packaging/test_downloads.ps1 -Version $v -Publisher 'CN=James Cupps, O=James Cupps'
+          if ($env:SIGNED -eq 'false') { ./packaging/test_downloads.ps1 -Version $v }
+          else { ./packaging/test_downloads.ps1 -Version $v -Publisher 'CN=James Cupps, O=James Cupps' }
 
   publish:
     name: Publish the release

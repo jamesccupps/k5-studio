@@ -1,6 +1,7 @@
 """A simulated K5 that follows the firmware's own command handling."""
 from k5studio.hidio import DeviceError
 from k5studio.protocol import PAGE
+from k5studio.settings import Settings
 
 
 class FakeK5:
@@ -15,6 +16,8 @@ class FakeK5:
         self.boot()
 
     def boot(self):
+        if self.flash[0x1F200:0x1F20A] != b"COFSIDE000":  # factory settings, saved at once
+            self.flash[0x1F200:0x1F318] = bytes(Settings.example())
         self.ram = bytearray(self.flash[0x1F200:0x1F318])
 
     def close(self):

@@ -13,9 +13,13 @@ class BadSettings(ValueError):
     pass
 
 
+class BlankSettings(BadSettings):
+    """The block was erased and never written: a save was cut short."""
+
+
 def _field(offset, top, doc):
     def get(self):
-        return self.raw[offset]
+        return min(self.raw[offset], top)
 
     def put(self, value):
         if not 0 <= int(value) <= top:
@@ -42,9 +46,19 @@ class Settings:
     def __init__(self, raw):
         if len(raw) != SIZE:
             raise BadSettings("wrong settings size")
+        if not bytes(raw).strip(b"\xff"):
+            raise BlankSettings("the keyboard's settings are blank")
         if bytes(raw[:10]) != MAGIC:
             raise BadSettings("this is not a K5 settings block")
         self.raw = bytearray(raw)
+
+    @classmethod
+    def example(cls):
+        """A plausible block for trying the window without a keyboard."""
+        raw = bytearray(SIZE)
+        raw[:10] = MAGIC
+        raw[0x0A], raw[0x0B], raw[0xD2], raw[0x112] = MODE_CUSTOM, 6, 32, 2
+        return cls(raw)
 
     def copy(self):
         return Settings(bytes(self.raw))
@@ -54,6 +68,22 @@ class Settings:
 
     def __bytes__(self):
         return bytes(self.raw)
+
+    def with_choices_of(self, other):
+        """This keyboard's block with every setting we understand taken from `other` (a profile or a
+        backup, so checked field by field); bytes we don't understand stay as they are here."""
+        new = self.copy()
+        new.raw[0x28:0xD2] = other.raw[0x28:0xD2]  # any value is a colour
+        for name in ("lights_on", "brightness", "typing_effect", "wave_effect", "effect_speed", "mask", "swaps",
+                     "six_key", "fast_release", "fn_on_left_alt", "usb3_brightness", "esc_is_tilde"):
+            setattr(new, name, getattr(other, name))
+        known = other.mode in (MODE_WAVE, MODE_CUSTOM) or other.mode == MODE_MASK and other.mask
+        new.mode = other.mode if known else MODE_CUSTOM
+        return new
+
+    def cleaned(self):
+        """The same settings with anything out of range corrected. Only this form is ever written."""
+        return self.with_choices_of(self)
 
     # lighting
     @property
@@ -79,7 +109,7 @@ class Settings:
     @property
     def brightness(self):
         """0-8; the keyboard stores it in steps of 4."""
-        return self.raw[0xD2] // 4
+        return min(self.raw[0xD2] // 4, 8)
 
     @brightness.setter
     def brightness(self, level):
@@ -90,7 +120,7 @@ class Settings:
     @property
     def effect_speed(self):
         """0-7, higher is faster. The keyboard stores a delay, so its number runs the other way."""
-        return 7 - self.raw[0x113]
+        return max(0, 7 - self.raw[0x113])
 
     @effect_speed.setter
     def effect_speed(self, speed):

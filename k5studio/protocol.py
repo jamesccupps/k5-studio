@@ -8,7 +8,7 @@ import time
 
 from .hidio import Device, DeviceError
 from .macros import BASE as MACRO_BASE, SLOT_SIZE, SLOTS, decode, encode
-from .settings import SIZE, Settings, pack_swaps
+from .settings import SIZE, BlankSettings, Settings, pack_swaps
 
 GET_SWAPS, SET_SWAPS, GET_LAYOUT, ECHO = 0x01, 0x02, 0x05, 0xEE
 VERSION, ERASE, WRITE, READ = 0xF0, 0xF1, 0xF2, 0xF3
@@ -142,8 +142,8 @@ class Keyboard:
                 return MACRO_BASE + first * PAGE, RESTART_PAGES * PAGE, []
         return MACRO_BASE, total * PAGE, sorted(set(used.values()))
 
-    def restart(self, plan):
-        """Make the keyboard restart so it loads its saved settings. True if it did.
+    def restart(self, plan, expected):
+        """Make the keyboard restart so it loads its saved settings, which must be `expected`. True if it did.
 
         The firmware must check in with its watchdog about every 0.4 s, but doesn't while
         erasing. Erasing enough macro pages in one go (27 ms each) therefore ends in a clean
@@ -152,7 +152,8 @@ class Keyboard:
         """
         addr, size, _ = plan
         self._must_be_supported()
-        self.read_settings()  # raises unless a valid block is saved
+        if self.read_settings() != expected:
+            raise DeviceError("The keyboard's settings changed while saving, probably from an Fn shortcut. Save again.")
         self._send(self._erase_packet(addr, size))
         try:
             return self.dev.read(timeout_ms=2500) is None
@@ -164,26 +165,35 @@ class Keyboard:
         return Settings(self.read_flash(SETTINGS, SIZE))
 
     def save_settings(self, settings):
-        """Store settings. The keyboard loads them the next time it is plugged in."""
+        """Store settings. The keyboard loads them when it next starts."""
+        if settings != settings.cleaned():
+            raise ValueError("these settings have values the keyboard doesn't use")
         self._must_be_supported()
         page = self.read_flash(SETTINGS_PAGE, PAGE)
         o = SETTINGS - SETTINGS_PAGE
         if page[:o].strip(b"\xff") or page[o + SIZE:].strip(b"\xff"):
             raise DeviceError("The keyboard's settings area holds something unexpected, so nothing was changed.")
-        old = Settings(page[o:o + SIZE])
-        for data in (bytes(settings), bytes(settings), bytes(old)):
-            try:
-                self._erase(SETTINGS_PAGE, PAGE)
-                self._write(SETTINGS, data)
-                if self.read_flash(SETTINGS, SIZE) == data:
-                    if data == bytes(settings):
-                        return
-                    raise DeviceError("Saving failed. Your previous settings were put back.")
-            except DeviceError:
-                if data == bytes(old):
-                    raise
-                time.sleep(0.2)
-        raise DeviceError("Saving failed. The keyboard will start with its factory settings.")
+        try:
+            old = bytes(Settings(page[o:o + SIZE]))
+        except BlankSettings:
+            old = None  # an earlier save was cut short: this one repairs it
+        for _ in range(3):
+            if self._try_write_settings(bytes(settings)):
+                return
+        for _ in range(3):
+            if old and self._try_write_settings(old):
+                raise DeviceError("Saving failed. Your previous settings were put back.")
+        raise DeviceError("Saving failed, and the keyboard's settings are now blank. Click Save to try again, or unplug "
+                          "it and plug it back in to start from factory settings.")
+
+    def _try_write_settings(self, data):
+        try:
+            self._erase(SETTINGS_PAGE, PAGE)
+            self._write(SETTINGS, data)
+            return self.read_flash(SETTINGS, SIZE) == data
+        except DeviceError:
+            time.sleep(0.2)
+            return False
 
     def set_swaps_live(self, pairs):
         """Applies at once and is saved by the keyboard itself."""
@@ -203,6 +213,13 @@ class Keyboard:
         if head[:5] != b"MACRO":
             return b""
         return self.read_flash(base, min(SLOT_SIZE, 8 + int.from_bytes(head[5:7], "little") * 21 + 8))
+
+    def read_macros_twice(self, slots):
+        """{slot: bytes} of macros about to be cleared, so a misread can't become permanent."""
+        first = {i: self.read_macro_raw(i) for i in slots}
+        if first != {i: self.read_macro_raw(i) for i in slots}:
+            raise DeviceError("The keyboard's macros couldn't be read reliably, so nothing was changed. Try again.")
+        return first
 
     def read_macro(self, slot):
         return decode(self.read_macro_raw(slot))

@@ -1,14 +1,19 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from k5studio import gui, looks, macros
+from k5studio.hidio import DeviceError
 from k5studio.layout import BY_NAME, KEYS
 from k5studio.protocol import Keyboard
 from k5studio.settings import MODE_CUSTOM, MODE_WAVE, Settings
 from tests.fake import FakeK5
 from tests.test_k5 import BLOCK, PAGE
+
+
+OTHER = bytes(Settings.example())  # as saved to some other keyboard
 
 
 class GuiTests(unittest.TestCase):
@@ -105,6 +110,249 @@ class GuiTests(unittest.TestCase):
         self.fake.away = 0
         self.app = gui.App(lambda: Keyboard(self.fake), lambda: True)
         self.assertEqual(self.macros_on_keyboard(), before)
+
+    def test_macro_damaged_by_the_restart_is_rewritten(self):
+        self.store([2, 4])
+        before = self.macros_on_keyboard()
+        self.change()
+        self.fake.flash[0x16000 + 20:0x16000 + 40] = bytes(20)  # its marker survived, its contents didn't
+        self.wait()
+        self.assertEqual(self.macros_on_keyboard(), before)
+
+    def test_unreadable_restore_file_does_not_block_connecting(self):
+        gui.BACKUPS.mkdir()
+        for text in ("[]", "{", '{"0": 5}', '{"x": "00"}', '{"9": "00"}'):
+            gui.STASH.write_text(text)
+            self.replug()
+            self.assertTrue(self.app.connected, text)
+            self.assertFalse(gui.STASH.exists())
+
+    def test_reopening_keeps_a_macro_recorded_since(self):
+        self.store([0])
+        self.stash({0: "old"})
+        self.replug()
+        self.assertEqual(self.macros_on_keyboard()[0], "A B C")
+        self.assertEqual(len(list(gui.STASH.parent.glob("unfinished-save-*"))), 1)  # the old one isn't thrown away
+
+    def stash(self, texts, settings=BLOCK):
+        gui.BACKUPS.mkdir(exist_ok=True)
+        gui.STASH.write_text(json.dumps({"settings": settings.hex(), "macros": {
+            str(i): macros.encode(macros.text_to_steps(t)).hex() for i, t in texts.items()}}))
+
+    def test_another_keyboard_gets_macros_only_if_asked(self):
+        self.stash({1: "mine"}, settings=OTHER)
+        self.box.askyesno.return_value = False
+        self.replug()
+        self.assertEqual(self.macros_on_keyboard()[1], "")
+        self.assertEqual(len(list(gui.STASH.parent.glob("unfinished-save-*"))), 1)
+        self.stash({1: "mine"}, settings=OTHER)
+        self.box.askyesno.return_value = True
+        self.replug()
+        self.assertEqual(self.macros_on_keyboard()[1], "M I N E")
+
+    def test_closing_waits_until_macros_are_back(self):
+        self.store(range(5))
+        before = self.macros_on_keyboard()
+        a = self.change()
+        a.close()
+        self.assertTrue(a.winfo_exists())
+        self.assertIn("then closing", a.message.cget("text"))
+        with mock.patch.object(a, "destroy") as destroy:
+            self.wait()
+            a.update()
+            destroy.assert_called_once()
+        self.assertEqual(self.macros_on_keyboard(), before)
+
+    def test_closing_gives_up_with_a_warning(self):
+        self.store(range(5))
+        a = self.change()
+        a.close()
+        self.here = False
+        a._closing = 1  # its time is up
+        with mock.patch.object(a, "destroy") as destroy:
+            a._poll(); a.update()
+            destroy.assert_called_once()
+        self.box.showwarning.assert_called_once()
+        self.assertTrue(gui.STASH.exists())
+
+    def test_waiting_macros_are_put_back_before_another_restart(self):
+        self.stash({3: "keep", 4: "these"})
+        self.change()  # needs no macros cleared by itself
+        self.wait()
+        self.assertEqual(self.macros_on_keyboard()[3:], ["K E E P", "T H E S E"])
+
+    def test_cleared_macro_stays_cleared(self):
+        self.store([2])
+        self.stash({2: "abc"})
+        a = self.app
+        self.replug()
+        a._click_macro_key(BY_NAME[","]); a._set_macro([]); a._save_macro()
+        self.replug()
+        self.assertEqual(self.macros_on_keyboard()[2], "")
+
+    def test_interrupted_save_can_be_repaired(self):
+        a = self.change(bright=5)
+        self.wait()
+        a.v_bright.set(3); a._changed(); a.save(); self.wait()  # so the newest backup has brightness 5
+        a.destroy()
+        self.fake.flash[0x1F000:0x1F800] = b"\xff" * 0x800
+        self.app = a = gui.App(lambda: Keyboard(self.fake), lambda: self.here and self.fake.present())
+        self.assertTrue(a.connected)
+        self.assertIn("cut short", a.message.cget("text"))
+        self.assertEqual((a.edit.brightness, a.save_btn["state"]), (5, "normal"))
+        a.save(); self.wait()
+        self.assertEqual(self.in_use()[1], 5)
+        self.assertEqual(a.message.cget("text"), "")
+
+    def test_unplugged_in_the_middle_of_a_save(self):
+        self.store(range(5))
+        macros_before = self.macros_on_keyboard()
+        a, real = self.app, self.fake.write
+        a.v_on.set(True); a.v_bright.set(6); a._changed()
+
+        def cable_pulled(p):  # right after the settings were erased
+            real(p)
+            if p[0] == 0xF1 and p[8:12] == (0x1F000).to_bytes(4, "little"):
+                self.fake.replies.clear()
+                self.here = False
+                self.fake.write = mock.Mock(side_effect=DeviceError("gone"))
+        self.fake.write = cable_pulled
+        a.save()
+        self.box.showerror.assert_called_once()
+        a.destroy()
+        self.fake.write, self.here = real, True
+        self.fake.boot()  # plugged back in: the keyboard gives itself factory settings
+        self.app = a = gui.App(lambda: Keyboard(self.fake), lambda: self.here and self.fake.present())
+        self.assertIn("cut short", a.message.cget("text"))
+        a.save(); self.wait()
+        self.assertEqual(self.in_use()[:2], (True, 6))
+        self.assertEqual((self.macros_on_keyboard(), a.message.cget("text")), (macros_before, ""))
+
+    def test_automatic_backups_can_be_loaded(self):
+        self.store([1])
+        self.replug()
+        a = self.change(); self.wait()
+        old_style = Path(self.dir.name) / "before-save-1.bin"
+        old_style.write_bytes(BLOCK)
+        for f in (next(gui.BACKUPS.glob("before-save-*")), old_style):
+            with mock.patch.object(gui, "filedialog") as fd:
+                fd.askopenfilename.return_value = str(f)
+                a._import()
+            self.assertEqual(bytes(a.edit), BLOCK, f)
+            self.assertEqual(macros.describe(a.macro_edit[1][0]), "A B C")
+
+    def test_save_writes_macros_too_and_undo_reverts_them(self):
+        a = self.app
+        a.go("Macros"); a._set_macro(macros.text_to_steps("one"))
+        self.assertEqual(a.save_btn["state"], "normal")
+        a.undo()
+        self.assertEqual((a.macro_edit, a.save_btn["state"]), (a.macro_stored, "disabled"))
+        a._set_macro(macros.text_to_steps("two")); a.save()
+        self.assertEqual(self.macros_on_keyboard()[0], "T W O")
+        self.assertFalse(a.pending)  # no restart for macros alone
+
+    def test_swap_does_not_undo_settings_waiting_for_a_replug(self):
+        self.fake.watchdog = False
+        self.change()  # saved, but the keyboard still runs the old settings
+        self.app.destroy()
+        self.app = a = gui.App(lambda: Keyboard(self.fake), lambda: self.here and self.fake.present())
+        self.fake.watchdog = True
+        a.view.select([BY_NAME["Q"], BY_NAME["Z"]]); a._add_swap(); a.save(); self.wait()
+        self.assertEqual(self.in_use(), (True, 8, MODE_WAVE, 4))
+        self.assertEqual(len(a.stored.swaps), 1)
+
+    def test_fn_shortcut_during_the_restart_is_noticed(self):
+        a = self.change()
+        self.fake.flash[0x1F200 + 0xD2] = 4
+        self.wait()
+        self.assertIn("Fn shortcut", a.message.cget("text"))
+        self.assertEqual((a.stored.brightness, a.edit.brightness, a.save_btn["state"]), (1, 8, "normal"))
+        a.save(); self.wait()
+        self.assertEqual((self.in_use()[1], a.message.cget("text")), (8, ""))
+
+    def test_errors_never_stop_the_connection_checks(self):
+        a = self.app
+        a.connected = False
+        with mock.patch.object(gui.App, "_load", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            a._poll()
+        self.assertTrue(a._timer)
+        with mock.patch.object(gui.App, "_restore_macros", side_effect=PermissionError("locked")):
+            a._poll()
+        a._poll()
+        self.assertTrue(a.connected)
+
+    def test_window_opens_whatever_the_keyboard_holds(self):
+        raw = bytearray(BLOCK)
+        for i in (0x0A, 0x0B, 0x26, 0xD2, 0xD3, 0x112, 0x113):
+            raw[i] = 0xFE
+        raw[0x0A] = 1
+        self.fake.flash[0x1F200:0x1F318] = raw
+        self.replug()
+        a = self.app
+        for page in a.PAGES:
+            a.go(page); a._tick()
+        a.v_bright.set(4); a._changed(); a.save(); self.wait()
+        self.assertEqual(a.stored, a.stored.cleaned())
+
+    def test_only_fn_is_not_a_key_mask(self):
+        a = self.app
+        a.view.select([BY_NAME["W"]]); a._set_mask(); a.v_mode.set(5); a._changed()
+        a.view.select([BY_NAME["Fn"]]); a._set_mask()
+        self.assertEqual((a.edit.mode, a.edit.mask), (MODE_CUSTOM, []))
+
+    def test_too_long_macro_is_refused_when_made(self):
+        a = self.app
+        a._set_macro([(1, [BY_NAME["A"]])] * (macros.MAX_STEPS + 1))
+        self.box.showinfo.assert_called_once()
+        self.assertEqual(a.macro_edit, a.macro_stored)
+
+    def test_profile_names(self):
+        a = self.app
+        with mock.patch.object(gui, "simpledialog") as ask:
+            for name in ("x" * 39 + " y", "NUL", "a.b."):
+                ask.askstring.return_value = name
+                a.save_profile()
+                self.assertIsNotNone(a.preview, name)
+                a.delete_profile()
+                self.assertFalse(list(gui.PROFILES.iterdir()), name)
+
+    def test_failing_to_store_macros_stops_the_restart(self):
+        self.store(range(5))
+        before = self.macros_on_keyboard()
+        with mock.patch.object(gui, "write_safely", side_effect=OSError("disk full")):
+            a = self.change()
+        self.box.showerror.assert_called_once()
+        self.assertEqual(self.macros_on_keyboard(), before)
+        self.assertEqual(bytes(self.fake.flash[0x1F200:0x1F318]), BLOCK)  # nothing at all was changed
+        self.assertTrue(a._dirty() and a.connected and not a.pending)
+
+    def test_hostile_backup_files(self):
+        a, f = self.app, Path(self.dir.name) / "x.json"
+        good = {"settings": bytes(a.edit).hex(), "macros": [""] * 5}
+        swaps = a.edit.copy()
+        swaps.raw[0xD3], swaps.raw[0xD4:0xDC] = 2, bytes([1, 3, 1, 4] * 2)
+        with mock.patch.object(gui, "filedialog") as fd:
+            fd.askopenfilename.return_value = str(f)
+            for bad in ([], 5, {}, {**good, "macros": 7}, {**good, "macros": [1] * 5}, {**good, "macros": ["zz"] * 5},
+                        {**good, "settings": "00"}, {**good, "settings": bytes(swaps).hex()}):
+                f.write_text(json.dumps(bad))
+                self.box.showerror.reset_mock()
+                a._import()
+                self.box.showerror.assert_called_once()
+            self.assertFalse(a._dirty())
+            f.write_text(json.dumps({**good, "macros": [(b"MACRO\xff\xff\x00" + b"\x01" + b"\xff" * 20).hex()] * 5}))
+            a._import()
+            a.go("Macros"); a._play_macro(); a._tick(); a._save_macro()
+
+    def test_unexpected_errors_are_shown_once_and_logged(self):
+        with mock.patch.object(gui, "ROOT", Path(self.dir.name)), mock.patch.object(gui.sys, "stderr", None):
+            for _ in range(3):
+                try:
+                    raise RuntimeError("boom")
+                except RuntimeError as e:
+                    self.app.report_callback_exception(type(e), e, None)
+        self.box.showerror.assert_called_once()
+        self.assertIn("boom", (Path(self.dir.name) / "error.log").read_text())
 
     def test_no_restart_asks_for_replug_and_keeps_macros(self):
         self.fake.watchdog = False

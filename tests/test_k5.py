@@ -1,10 +1,14 @@
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from k5studio import effects, macros
+from k5studio import effects, hidio, macros, paths
 from k5studio.hidio import DeviceError
-from k5studio.layout import BY_NAME, FN, KEYS
+from k5studio.layout import BY_NAME, FN, KEYS, keys_to_bitmap
 from k5studio.protocol import Keyboard, check_packet
-from k5studio.settings import MODE_CUSTOM, MODE_MASK, MODE_WAVE, Settings
+from k5studio.settings import MAGIC, MODE_CUSTOM, MODE_MASK, MODE_WAVE, SIZE, BlankSettings, Settings
 from tests.fake import FakeK5
 
 # The block read from the real keyboard before anything was changed.
@@ -90,6 +94,21 @@ class SettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.s.swaps = bad
 
+    def test_odd_values_are_read_as_valid_ones(self):
+        for offset in (0x0B, 0x26, 0xD2, 0xD3, 0x113):
+            self.s.raw[offset] = 0xFF
+        s = self.s
+        self.assertEqual((s.typing_effect, s.wave_effect, s.brightness, s.effect_speed), (6, 6, 8, 0))
+        s.swaps, s.mask  # must not raise
+
+    def test_taking_choices_from_a_file_keeps_unknown_bytes(self):
+        other = Settings(MAGIC + bytes(range(0xF6)) + bytes([7] * 0x18))
+        new = self.s.with_choices_of(other)
+        known = {0x0A, 0x0B, 0x22, 0x26, *range(0x10, 0x20), *range(0x28, 0x110), *range(0x112, 0x117)}
+        self.assertEqual([i for i in range(SIZE) if new.raw[i] != BLOCK[i] and i not in known], [])
+        self.assertEqual(new.mode, MODE_CUSTOM)  # 0 in the file isn't a mode we know
+        self.assertEqual(self.s.with_choices_of(self.s).key_colour(BY_NAME["A"]), self.s.key_colour(BY_NAME["A"]))
+
     def test_rejects_foreign_data(self):
         with self.assertRaises(ValueError):
             Settings(b"\xff" * 0x118)
@@ -121,6 +140,40 @@ class EffectTests(unittest.TestCase):
         self.assertEqual(effects.dim(base, 0)[KEYS[0]], self.BLACK)
 
 
+class OpenTests(unittest.TestCase):
+    """hidio.Device without real hardware."""
+
+    def refused(self, paths, text):
+        with mock.patch.object(hidio, "find_all", return_value=paths), self.assertRaisesRegex(DeviceError, text):
+            hidio.Device()
+
+    def test_two_keyboards_are_refused_and_the_lock_is_released(self):
+        for _ in range(2):  # the second would hang or fail if the first kept the lock
+            self.refused(["a", "b"], "More than one")
+            self.refused([], "not found")
+            self.refused([r"\\?\no such device"], "Could not open")
+
+
+class PathTests(unittest.TestCase):
+    def test_where_data_goes(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d).resolve() / "K5Studio.exe"
+            with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", str(exe)), \
+                    mock.patch.dict("os.environ", APPDATA=r"X:\Roaming"):
+                self.assertEqual(paths.data_dir(), Path(r"X:\Roaming\K5 Studio"))
+                (Path(d) / "portable.txt").write_text("")
+                self.assertEqual(paths.data_dir(), exe.parent)
+        self.assertEqual(paths.data_dir(), Path(paths.__file__).resolve().parent.parent)
+
+    def test_failed_write_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "new" / "f.json"
+            paths.write_safely(f, "old")
+            with mock.patch.object(paths.os, "fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                paths.write_safely(f, "new")
+            self.assertEqual((f.read_text(), len(list(f.parent.iterdir()))), ("old", 1))
+
+
 class DeviceTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeK5(PAGE)
@@ -148,10 +201,58 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(self.k.read_settings(), s)
         t = s.copy()
         t.brightness = 2
-        self.fake.fail_writes = 2
+        self.fake.fail_writes = 3
         with self.assertRaises(DeviceError):
             self.k.save_settings(t)
         self.assertEqual(self.k.read_settings(), s)
+
+    def test_a_blank_block_can_be_saved_over(self):
+        self.fake.flash[0x1F000:0x1F800] = b"\xff" * 0x800
+        with self.assertRaises(BlankSettings):
+            self.k.read_settings()
+        self.k.save_settings(Settings(BLOCK).cleaned())
+        self.assertEqual(self.k.read_settings(), Settings(BLOCK).cleaned())
+        self.fake.flash[0x1F000:0x1F800] = b"\xff" * 0x800
+        self.fake.fail_writes = 99
+        with self.assertRaisesRegex(DeviceError, "blank"):
+            self.k.save_settings(Settings(BLOCK).cleaned())
+
+    def test_same_settings_are_retried_too(self):
+        self.fake.fail_writes = 1
+        self.k.save_settings(self.k.read_settings())
+        self.assertEqual(self.k.read_settings(), Settings(BLOCK))
+
+    def test_out_of_range_settings_are_never_written(self):
+        for offset, value in ((0x0A, 3), (0x0A, 5), (0x0B, 200), (0x26, 7), (0xD2, 255), (0xD3, 255), (0x113, 255),
+                              (0x112, 9), (0x22, 2), (0x116, 7)):
+            s = Settings(BLOCK)
+            s.raw[offset] = value
+            with self.subTest(offset=hex(offset)), self.assertRaises(ValueError):
+                self.k.save_settings(s)
+            self.k.save_settings(s.cleaned())
+        self.assertEqual(Settings(BLOCK).cleaned(), Settings(BLOCK))
+
+    def test_restart_needs_the_settings_just_saved(self):
+        other = Settings(BLOCK)
+        other.brightness = 7
+        before = len([p for p in self.fake.log if p[0] == 0xF1])
+        with self.assertRaisesRegex(DeviceError, "Fn shortcut"):
+            self.k.restart(self.k.restart_plan(), other)
+        self.assertEqual(len([p for p in self.fake.log if p[0] == 0xF1]), before)
+
+    def test_macro_recorded_on_the_keyboard(self):
+        # As the firmware writes it: every "all keys up" is a short 02 step, also mid-macro.
+        step = lambda ms, *names: b"\x01" + u32(ms) + keys_to_bitmap([BY_NAME[n] for n in names])
+        up = lambda ms: b"\x02" + u32(ms)
+        raw = b"MACRO" + b"\x06\0" + b"\x0a" + step(20, "H") + up(40) + step(90, "I") + up(35) + step(10, "Enter") + up(5)
+        self.fake.flash[0x10000:0x10000 + len(raw) + 1] = raw + b"\0"
+        steps, speed = self.k.read_macro(0)
+        self.assertEqual([(d, [k.name for k in keys]) for d, keys in steps],
+                         [(20, ["H"]), (40, []), (90, ["I"]), (35, []), (10, ["Enter"]), (5, [])])
+        self.k.save_macro(0, steps, 5)  # changing only the speed must not lose any of it
+        self.assertEqual(self.k.read_macro(0), (steps, 5))
+        for cut in range(len(raw)):
+            macros.decode(raw[:cut])  # must not raise
 
     def test_unknown_firmware_blocks_saving(self):
         self.fake.version = (1, 0, 6)
@@ -165,7 +266,7 @@ class DeviceTests(unittest.TestCase):
         for layout in (0x69, 0x6A, 0):
             self.fake.layout = layout
             for save in (lambda: self.k.save_settings(Settings(BLOCK)), lambda: self.k.save_macro(0, []),
-                         lambda: self.k.set_swaps_live([]), lambda: self.k.restart(self.k.restart_plan())):
+                         lambda: self.k.set_swaps_live([]), lambda: self.k.restart(self.k.restart_plan(), Settings(BLOCK))):
                 with self.assertRaisesRegex(DeviceError, "layout"):
                     save()
         self.assertFalse([p for p in self.fake.log if p[0] in (2, 0xF1, 0xF2)])
